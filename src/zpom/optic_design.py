@@ -903,6 +903,12 @@ def design_grating_hologram(U_0,
     # but it was unweildy to take both in as input.
     step = [step, step]
 
+    # There must be a whole number of buttresses around the optic. Otherwise,
+    # there is a seam where the angle wraps from pi to -pi
+    def num_buttresses(nominal_Rs):
+        return t.clamp(t.round(2 * np.pi * nominal_Rs / buttress_spacing),
+                       min=1)
+
     # We will use this to store the maximum amplitude we find, to store with the
     # design files at the end.
     max_abs = 0
@@ -1060,7 +1066,8 @@ def design_grating_hologram(U_0,
                 safe_Rs = t.clamp(Rs, min=step[0]) # avoids log(0)
                 band = t.floor(t.log(safe_Rs / outer_r)
                                / np.log(1-buttress_deviation))
-                cell = buttress_spacing / (outer_r * (1-buttress_deviation)**band)
+                cell = 2 * np.pi / num_buttresses(
+                    outer_r * (1-buttress_deviation)**band)
                 center_angle = (t.floor(Angles / cell) + 0.5) * cell
 
                 # The pixel at the center of the dash, at the same radius. If
@@ -1089,7 +1096,7 @@ def design_grating_hologram(U_0,
             nominal_Rs = t.exp(buttress_regions * np.log(1-buttress_deviation)
                                + np.log(outer_r))
             
-            grating_phase = Angles * 2 * np.pi * nominal_Rs / buttress_spacing
+            grating_phase = Angles * num_buttresses(nominal_Rs)
             
             if tiling_style.lower() == 'simple':
                 grating = t.remainder(grating_phase/np.pi, 2) - 1
