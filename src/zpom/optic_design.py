@@ -908,7 +908,30 @@ def design_grating_hologram(U_0,
             # by adding an integer offset to the zone plate phase for every
             # diffraction_orderth zone. This does nothing in the case where
             # diffraction_order = 1.
-            zone_steps = np.floor(np.mod(zone_phase / np.pi, design_order)) * np.pi
+            zone_index = t.floor(zone_phase / np.pi)
+            if design_order != 1 and tiling_style.lower() == 'simple':
+                # For higher orders, there are branch cuts where the zone index
+                # jumps although the phase is continuous. Their location is
+                # arbitrary, so we always use the branch from the center of
+                # each dash. This moves the cuts into the buttresses, instead
+                # of letting them slice through the dashes.
+                safe_Rs = t.clamp(Rs, min=step[0]) # avoids log(0)
+                band = t.floor(t.log(safe_Rs / outer_r)
+                               / np.log(1-buttress_deviation))
+                cell = buttress_spacing / (outer_r * (1-buttress_deviation)**band)
+                center_angle = (t.floor(Angles / cell) + 0.5) * cell
+
+                # The pixel at the center of the dash, at the same radius. If
+                # it is outside of this tile, we use the closest pixel.
+                center_i = t.round((Rs * t.sin(center_angle) - xs[0]) / step[0])
+                center_j = t.round((Rs * t.cos(center_angle) - ys[0]) / step[1])
+                center_i = t.clamp(center_i, 0, len(xs) - 1).to(dtype=t.int64)
+                center_j = t.clamp(center_j, 0, len(ys) - 1).to(dtype=t.int64)
+
+                branch = zone_phase / np.pi - zone_index
+                zone_index = zone_index + t.round(
+                    branch - branch[center_i, center_j])
+            zone_steps = t.remainder(zone_index, design_order) * np.pi
             zone_phase = (zone_phase - zone_steps) / design_order            
             
             # Another use for it is constructing a quantity which is always
