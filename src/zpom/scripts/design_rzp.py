@@ -25,6 +25,7 @@ def main():
     parser.add_argument('--beamstop_ratio', '-bsr', type=float, default=0.5, help='The beamstop diameter, as a fraction of the overall diameter. 0.5 is the default')
     parser.add_argument('--tiling_style', '-t', type=str, default='alternating', help='The method to use for buttress placement. "Alternating" is the default - this is brick-style. "Simple" is radial spokes.')
     parser.add_argument('--duty_cycle', '-dc', type=float, default=0.5, help='The ratio of the zone width to the optic pitch')
+    parser.add_argument('--branch_cut_spread', '-bcs', type=float, default=0.25, help='For higher order designs, light lost at the branch cuts in the zones would normally cause a spike at the center of the focus. This spreads it over the given fraction of the focal spot radius. 0.25 is the default, and 0 turns this off. It has no impact on first order designs.')
     parser.add_argument('--yes', '-y', action='store_true', help='Automatically confirms the parameters, good for HPC environments or batch computing.')
     parser.add_argument('--output', '-o', type=str, help='The output filename for the base raster design file. A sensible default is used if not specified')
 
@@ -75,6 +76,8 @@ def main():
     print('Buttress Tiling Style:', args.tiling_style)
     print('Duty Cycle: %.1f%%' % (args.duty_cycle * 100))
     print('Apodization Ratio:', apodization_ratio)
+    if design_order != 1:
+        print('Branch Cut Spread:', args.branch_cut_spread)
     print('Optic Raster Image Pixel Size: %0.2f nm' % step)
     print('Optic Design Array Shape: [ %d x %d ]' % tuple(output_shape))
     print('Focal Spot Design Array Shape: [ %d x %d ]' % tuple(input_shape))
@@ -102,7 +105,8 @@ def main():
                buttress_deviation=0.01*args.buttress_deviation,
                apodization_ratio=apodization_ratio,
                duty_cycle=args.duty_cycle,
-               bs_ratio=bs_ratio)
+               bs_ratio=bs_ratio,
+               branch_cut_spread=args.branch_cut_spread)
 
 if __name__ == '__main__':
     main()

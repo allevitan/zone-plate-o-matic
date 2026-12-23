@@ -28,7 +28,8 @@ import h5py
 from zpom import propagation
 import multiprocessing as mp
 from skimage.measure import find_contours
-from scipy import optimize, spatial
+from skimage.restoration import unwrap_phase
+from scipy import ndimage, optimize, spatial
 import gdstk
 import tqdm
 import os
@@ -161,7 +162,9 @@ def design_rzp(dr,
                tiling_style='alternating',
                duty_cycle=0.5, # The ratio of the zone width to the pitch
                apodization_ratio=0,
-               verbose=False,):
+               verbose=False,
+               branch_cut_spread=0.25, # see make_spreading_branch_phase
+               ):
     
     if buttress_spacing is None:
         buttress_spacing = 5 * dr
@@ -222,6 +225,13 @@ def design_rzp(dr,
 
         return window
 
+    # First order designs have no branch cuts
+    if design_order == 1 or branch_cut_spread == 0:
+        branch_phase = None
+    else:
+        branch_phase = make_spreading_branch_phase(branch_cut_spread, NS,
+                                                   optic_r)
+
    # This populates the design file
     design_grating_hologram(U_0,
                             f,
@@ -239,7 +249,8 @@ def design_rzp(dr,
                             outer_r=optic_r,
                             tiling_style=tiling_style,
                             duty_cycle=duty_cycle,
-                            verbose=verbose)
+                            verbose=verbose,
+                            branch_phase=branch_phase)
 
     # As a final convenience, we add a few extra bits of metadata to the design
     # file that the general grating hologram function didn't know about
@@ -255,6 +266,7 @@ def design_rzp(dr,
         f.create_dataset('buttress_deviation', data=[buttress_deviation])
         f.create_dataset('apodization_ratio', data=[apodization_ratio])
         f.create_dataset('beamstop_ratio', data=[bs_ratio])
+        f.create_dataset('branch_cut_spread', data=[branch_cut_spread])
 
 def design_custom_focus_rzp(
         U_0,
@@ -274,6 +286,7 @@ def design_custom_focus_rzp(
         duty_cycle=0.5, # The ratio of the zone width to the pitch
         apodization_ratio=0,
         verbose=False,
+        branch_phase=None, # see design_grating_hologram
 ):
     
     if buttress_spacing is None:
@@ -325,7 +338,8 @@ def design_custom_focus_rzp(
                             outer_r=optic_r,
                             tiling_style=tiling_style,
                             duty_cycle=duty_cycle,
-                            verbose=verbose)
+                            verbose=verbose,
+                            branch_phase=branch_phase)
 
     # As a final convenience, we add a few extra bits of metadata to the design
     # file that the general grating hologram function didn't know about
@@ -727,6 +741,113 @@ def design_sunflower_array(plan_file, zone_plate_index,
     
     
             
+def make_spreading_branch_phase(spread, NS, optic_r):
+    """Makes a branch_phase which avoids an on-axis spike in randomized optics
+
+    Some light is always lost at the branch cuts. If they are at the same phase
+    all over the optic, then the light which is missing adds up coherently, to
+    a spike at the center of the focus.
+
+    This moves the cuts to a phase which varies as r^3 * cos(3*angle). This
+    spreads the spike over a small region. Unlike e.g. r^2, which acts like a
+    lens, this doesn't bring it back to a focus at any other distance.
+
+    Parameters
+    ----------
+    spread : float
+        The radius to spread the spike over, as a fraction of the radius of
+        the focal spot. The cost of a larger spread is more branch cuts.
+    NS : float
+        The number of speckles across the focal spot
+    optic_r : float
+        The radius of the optic, in meters
+
+    Returns
+    -------
+    branch_phase : function
+        A function to use as the branch_phase in design_grating_hologram
+    """
+    def branch_phase(X, Y, Angle, R):
+        return (2 * np.pi * spread * NS / 12
+                * (R / optic_r)**3 * t.cos(3 * Angle))
+
+    return branch_phase
+
+
+def calc_smooth_branch_phase(U_0, f, wavelength, step, inner_r, outer_r):
+    """Calculates a branch_phase which avoids all the branch cuts
+
+    This is for optics with smooth aberrations. It returns the unwrapped phase
+    of the wavefield between inner_r and outer_r, relative to an ideal zone
+    plate, so there is no limit on the range of the phase. This is impossible
+    if there are phase vortices, which will raise a ValueError.
+
+    Parameters
+    ----------
+    U_0 : t.Tensor
+        The focal spot, as used in design_grating_hologram
+    f : float
+        The focal distance, in meters
+    wavelength : float
+        The wavelength, in meters
+    step : float
+        The pixel size of U_0, in meters
+    inner_r : float
+        The inner radius of the optic, in meters
+    outer_r : float
+        The outer radius of the optic, in meters
+
+    Returns
+    -------
+    branch_phase : function
+        A function to use as the branch_phase in design_grating_hologram
+    """
+    U_0 = np.asarray(U_0.cpu())
+    xs = (np.arange(U_0.shape[0]) - U_0.shape[0] / 2) * step
+    ys = (np.arange(U_0.shape[1]) - U_0.shape[1] / 2) * step
+
+    # First, we calculate the wavefield at the optic, without the phase of the
+    # ideal zone plate. This only includes the region inside of outer_r, on a
+    # grid which is 4x finer than needed to sample the wavefield.
+    #
+    # It is a separable, zoomed Fourier transform
+    pitch = wavelength * f / (4 * np.max(U_0.shape) * step)
+    n = int(np.ceil(outer_r / pitch)) + 3
+    grid = np.arange(-n, n + 1) * pitch
+
+    def make_kernel(xs):
+        return np.exp(1j * np.pi / (wavelength * f)
+                      * (2 * grid[:,None] * xs - xs**2))
+
+    wavefield = make_kernel(xs) @ U_0 @ make_kernel(ys).T
+    
+    # We include a small margin, so we can interpolate up to the edge
+    grid_R = np.sqrt(grid[:,None]**2 + grid**2)
+    region = np.logical_and(grid_R > inner_r - 2 * pitch,
+                            grid_R < outer_r + 2 * pitch)
+    phase = unwrap_phase(np.ma.array(np.angle(wavefield), mask=~region))
+    phase = np.where(region, np.ma.getdata(phase), np.nan)
+
+    max_jump = max(np.nanmax(np.abs(np.diff(phase, axis=axis)))
+                   for axis in (0,1))
+    if max_jump > np.pi:
+        raise ValueError('The wavefield at the optic contains phase vortices, '
+                         'so the branch cuts are unavoidable')
+
+    # Outside of the optic, we just use the closest value
+    nearest = ndimage.distance_transform_edt(~region, return_distances=False,
+                                             return_indices=True)
+    phase = phase[tuple(nearest)]
+
+    def branch_phase(X, Y, Angle, R):
+        coords = np.stack([X.cpu().numpy(), Y.cpu().numpy()]) / pitch + n
+        interpolated = ndimage.map_coordinates(phase, coords, order=1,
+                                               mode='nearest')
+        return t.as_tensor(interpolated, device=X.device)
+
+    return branch_phase
+
+
 def design_grating_hologram(U_0,
                             f,
                             window,
@@ -744,7 +865,21 @@ def design_grating_hologram(U_0,
                             tiling_style='alternating',
                             duty_cycle=0.5, # The ratio of the zone width to the pitch
                             compression='lzf',
-                            verbose=False):
+                            verbose=False,
+                            branch_phase=None):
+    """Designs a grating hologram which produces the wavefield U_0 at a focus
+
+    For higher order designs, the zones have branch cuts. These are placed
+    where the phase of the wavefield at the optic, relative to an ideal zone
+    plate, differs by pi from branch_phase. By default this is 0 everywhere.
+
+    branch_phase can be set to a function with the same signature as
+    window_function, (X, Y, Angle, R), which returns a phase in radians. It
+    should vary slowly compared to the length of a zone dash. See
+    calc_smooth_branch_phase, which avoids all branch cuts when possible, and
+    make_spreading_branch_phase, for optics where they can't be avoided. It
+    has no impact on first order designs.
+    """
 
     if outer_r is None:
         raise NotImplementedError('There is no default for outer_r yet')
@@ -908,7 +1043,14 @@ def design_grating_hologram(U_0,
             # by adding an integer offset to the zone plate phase for every
             # diffraction_orderth zone. This does nothing in the case where
             # diffraction_order = 1.
-            zone_index = t.floor(zone_phase / np.pi)
+            #
+            # The branch cuts are where the phase of the design wavefield,
+            # relative to an ideal zone plate, differs by pi from branch_phase
+            zone_number = zone_phase / np.pi
+            if branch_phase is not None:
+                zone_number = zone_number - (
+                    branch_phase(Xs, Ys, Angles, Rs) / (2 * np.pi))
+            zone_index = t.floor(zone_number)
             if design_order != 1 and tiling_style.lower() == 'simple':
                 # For higher orders, there are branch cuts where the zone index
                 # jumps although the phase is continuous. Their location is
@@ -928,7 +1070,7 @@ def design_grating_hologram(U_0,
                 center_i = t.clamp(center_i, 0, len(xs) - 1).to(dtype=t.int64)
                 center_j = t.clamp(center_j, 0, len(ys) - 1).to(dtype=t.int64)
 
-                branch = zone_phase / np.pi - zone_index
+                branch = zone_number - zone_index
                 zone_index = zone_index + t.round(
                     branch - branch[center_i, center_j])
             zone_steps = t.remainder(zone_index, design_order) * np.pi
