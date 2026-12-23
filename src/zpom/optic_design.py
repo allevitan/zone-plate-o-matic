@@ -1287,6 +1287,52 @@ def calc_min_dimension(rect_points):
     return np.minimum(l1, l2)
 
 
+def remove_overlapping_rects(rects):
+    """Removes the smaller rectangle from each pair of overlapping rectangles
+
+    This expects a list of closed rectangles, i.e. arrays of 5 points where the
+    first and last points are the same. Rectangles which only touch are kept.
+    """
+    if len(rects) < 2:
+        return rects
+
+    corners = np.array([rect[:4] for rect in rects])
+    centers = np.mean(corners, axis=1)
+    edges = np.stack([corners[:,1] - corners[:,0],
+                      corners[:,2] - corners[:,1]], axis=1)
+    lengths = np.linalg.norm(edges, axis=2)
+    axes = edges / lengths[:,:,None]
+    areas = lengths[:,0] * lengths[:,1]
+    radii = np.linalg.norm(lengths, axis=1) / 2
+
+    pairs = spatial.cKDTree(centers).query_pairs(2 * np.max(radii),
+                                                 output_type='ndarray')
+    dists = np.linalg.norm(centers[pairs[:,0]] - centers[pairs[:,1]], axis=1)
+    pairs = pairs[dists < radii[pairs[:,0]] + radii[pairs[:,1]]]
+
+    # Two rectangles overlap unless their projections onto the direction of
+    # one of their edges are separate
+    overlapping = np.ones(len(pairs), dtype=bool)
+    for owner in (0, 1):
+        for edge in (0, 1):
+            axis = axes[pairs[:,owner], edge]
+            proj_a = np.einsum('nij,nj->ni', corners[pairs[:,0]], axis)
+            proj_b = np.einsum('nij,nj->ni', corners[pairs[:,1]], axis)
+            overlap = (np.minimum(proj_a.max(axis=1), proj_b.max(axis=1))
+                       - np.maximum(proj_a.min(axis=1), proj_b.min(axis=1)))
+            overlapping &= overlap > 1e-6
+    pairs = pairs[overlapping]
+
+    # We remove the smallest ones first, because that can resolve several
+    # overlaps at once
+    keep = np.ones(len(rects), dtype=bool)
+    for a, b in pairs[np.argsort(np.min(areas[pairs], axis=1), kind='stable')]:
+        if keep[a] and keep[b]:
+            keep[a if areas[a] < areas[b] else b] = False
+
+    return [rect for rect, keep_rect in zip(rects, keep) if keep_rect]
+
+
 def single_clean_step(contour,epsilon=1,max_points=None,
                       use_rectangles=False, grow=0):
     if use_rectangles:
@@ -1313,7 +1359,8 @@ def clean_contours_multiprocess(contours, n_processes=4, show_progress=False,
                                 miniters=1, remove_small=True, epsilon=1,
                                 max_points=None, use_rectangles=False,
                                 grow=0,
-                                min_dimension=None):
+                                min_dimension=None,
+                                remove_overlaps=True):
     
     single_step = functools.partial(
         single_clean_step,
@@ -1347,4 +1394,10 @@ def clean_contours_multiprocess(contours, n_processes=4, show_progress=False,
                     if calc_min_dimension(c) >= min_dimension]
     else:
         print('Not removing contours with a critical dimension that is too small')
+
+    if remove_overlaps and use_rectangles:
+        n_before = len(contours)
+        contours = remove_overlapping_rects(contours)
+        print('Removed', n_before - len(contours),
+              'rectangles which overlapped a larger one')
     return contours
