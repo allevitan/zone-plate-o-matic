@@ -894,14 +894,14 @@ def design_grating_hologram(U_0,
                 Rs2 / (np.sqrt(f**2 + Rs**2) + f))
 
             # This adjustment adds the overall e^ikz dependence to match
-            # the output of FT_DI
+            # the output of FT_DI. It must only be applied here, and not to
+            # out_tile as well. Otherwise, the location of the branch cuts for
+            # higher order designs will depend on the exact focal distance.
             perfect_zp_phase = perfect_zp_phase + \
                 (np.mod((2 * np.pi / wavelength) * f - np.pi/2, 2*np.pi)
                  - np.pi)
 
-            phase_adjustment = np.exp(-1j * (
-                (2 * np.pi / wavelength) * f - np.pi/2))
-            out_tile_angle = t.angle(phase_adjustment * out_tile)
+            out_tile_angle = t.angle(out_tile)
             zone_phase = (perfect_zp_phase + out_tile_angle) / 2
 
             # Now we correct this zone phase for the design diffraction order
